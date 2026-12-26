@@ -1483,5 +1483,116 @@ setInterval(async () => {
   if (box && q) { box.value = q; renderClientSalonList(); }
 }, 10000);
 </script>
+<script>
+let bookings = [], currentModal = null, adminThread = null;
+const warned = new Set();
+const left = t => formatTimer(Math.ceil((t.endAt - Date.now()) / 1000));
+const timerTag = b => b.timer?.running && b.timer.endAt > Date.now() ? ` • ⏱️ <span data-end="${Number(b.timer.endAt)}">${left(b.timer)}</span>` : '';
+const addToModal = html => document.getElementById('modalCard').insertAdjacentHTML('beforeend', html);
+const load0 = loadData;
+loadData = async () => {
+  await load0();
+  if (session?.role !== 'client') { bookings = []; return; }
+  bookings = (await sb.rpc('my_bookings')).data || [];
+  for (const k of bookings) {
+    const n = Number(k.ahead), key = k.id + ':' + n;
+    if (n > 1) continue;
+    const text = (n ? 'قرب دورك، قدامك واحد في ' : 'دورك دلوقتي في ') + (db.barbers.find(b => b.id === k.salon_id)?.name || 'الصالون');
+    db.notifications.unshift({ id: 0, text, read: warned.has(key) });
+    if (!warned.has(key)) { warned.add(key); showToast(text); navigator.vibrate?.(400); }
+  }
+  updateNotifBadge();
+};
+pullSupabase = loadData;
+async function cancelBooking(id) { if (await run(sb.from('queue').delete().eq('id', Number(id)), 'تم إلغاء الحجز')) { closeModal(); renderRoleContent(); } }
+const cancelRow = k => { const b = db.barbers.find(x => x.id === k.salon_id); return b ? `<div class="card p-3 text-xs flex items-center justify-between gap-2"><span>${esc(b.name)} • قدامك ${Number(k.ahead)}${timerTag(b)}</span><button class="btn px-3 py-1.5" onclick="cancelBooking(${Number(k.id)})">إلغاء الحجز</button></div>` : ''; };
+const render0 = renderRoleContent;
+renderRoleContent = () => { render0(); if (session.role === 'client') document.getElementById('roleContent').insertAdjacentHTML('afterbegin', bookings.map(cancelRow).join('')); };
+const salon0 = openSalonModal;
+openSalonModal = id => {
+  salon0(id); currentModal = null;
+  const k = bookings.find(x => x.salon_id === id), b = db.barbers.find(x => x.id === id);
+  if (k) { document.querySelector('#modalCard [onclick^="joinQueue"]')?.remove(); addToModal(cancelRow(k)); }
+  else if (b) addToModal(`<div class="text-xs text-center">${timerTag(b)}</div>`);
+};
+setInterval(() => document.querySelectorAll('[data-end]').forEach(el => el.textContent = left({ endAt: +el.dataset.end })), 500);
+async function removeItem(field, i) { if (confirm('متأكد من الحذف؟') && await patch({ [field]: mine()[field].filter((_, j) => j !== i) }, 'تم الحذف')) openModal('barberGallery'); }
+async function unblock(i) { if (await run(sb.rpc('unblock_user', { uname: db.blockedUsers[i] }), 'تم فك الحظر')) openModal('adminSecurity'); }
+async function resetPass() {
+  const uname = document.getElementById('rpUser').value.trim(), newpass = document.getElementById('rpPass').value.trim();
+  const { data, error } = await sb.rpc('reset_password', { uname, newpass });
+  showToast(data && !error ? 'تم تغيير كلمة السر' : 'تعذر التغيير: راجع الاسم، وكلمة السر 6 حروف على الأقل');
+}
+const open0 = openModal;
+openModal = type => {
+  open0(type); currentModal = type;
+  if (type === 'barberGallery') {
+    const b = mine();
+    addToModal(`<div class="card p-3 space-y-2 text-xs"><b>حذف خدمة أو صورة</b>${b.services.map((s, i) => `<button class="btn w-full py-2" onclick="removeItem('services',${i})">🗑️ ${esc(s.name)} - ${esc(s.price)} ج.م</button>`).join('')}${b.gallery.map((g, i) => `<button class="btn w-full py-2" onclick="removeItem('gallery',${i})">🗑️ صورة ${i + 1}: ${esc(g.artist)}</button>`).join('')}</div>`);
+  }
+  if (type === 'adminSecurity') addToModal(`<div class="space-y-2 text-xs">${db.blockedUsers.map((u, i) => `<button class="btn w-full py-2" onclick="unblock(${i})">فك حظر ${esc(u)}</button>`).join('')}<b>تغيير كلمة سر مستخدم</b><input id="rpUser" class="input" placeholder="اسم المستخدم"><input id="rpPass" class="input" placeholder="كلمة السر الجديدة"><button class="btn btn-gold w-full py-2" onclick="resetPass()">تغيير</button></div>`);
+};
+const close0 = closeModal;
+closeModal = () => { currentModal = adminThread = null; close0(); };
+const chat0 = renderSupportModal, send0 = sendSupportMessage;
+function onThread(fn) { const all = db.supportMessages; db.supportMessages = all.filter(m => m.threadId === adminThread); fn(); db.supportMessages = all; }
+renderSupportModal = () => {
+  currentModal = 'support';
+  if (session.role !== 'admin') return chat0();
+  if (!adminThread) {
+    const threads = new Map(db.supportMessages.map(m => [m.threadId, m]));
+    return openRawModal(`<div class="flex justify-between"><b>المحادثات</b><button class="btn px-3 py-1 text-xs" onclick="closeModal()">إغلاق</button></div>` + ([...threads].reverse().map(([id, m]) => `<button class="btn w-full p-3 text-xs text-right" onclick="adminThread='${esc(id)}';renderSupportModal()">${esc(db.supportMessages.find(x => x.threadId === id && x.senderId === id)?.sender || 'مستخدم')}: ${esc((m.text || 'مرفق').slice(0, 40))}</button>`).join('') || 'لا توجد رسائل'));
+  }
+  onThread(chat0);
+  document.getElementById('modalCard').insertAdjacentHTML('afterbegin', `<button class="btn px-3 py-1 text-xs" onclick="adminThread=null;renderSupportModal()">← كل المحادثات</button>`);
+};
+sendSupportMessage = () => session.role === 'admin' ? onThread(send0) : send0();
+async function shrink(file, limit) {
+  const img = await createImageBitmap(file), c = document.createElement('canvas');
+  for (let side = 1280; ; side *= 0.75) {
+    const k = Math.min(1, side / Math.max(img.width, img.height));
+    c.width = img.width * k; c.height = img.height * k;
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const url = c.toDataURL('image/jpeg', 0.7);
+    if (url.length < limit || side < 300) return url;
+  }
+}
+handleGalleryFile = async input => { const f = input.files?.[0]; if (!f) return; try { pendingGalleryDataUrl = await shrink(f, 500000); showToast('الصورة جاهزة، دوس حفظ'); } catch { showToast('تعذر قراءة الصورة'); } };
+const file0 = handleChatFile;
+handleChatFile = async input => { const f = input.files?.[0]; if (!f) return; if (!f.type.startsWith('image/')) return file0(input); try { pendingChatAttachment = { mediaType: 'image', mediaUrl: await shrink(f, 900000) }; renderSupportModal(); } catch { showToast('تعذر قراءة الصورة'); } };
+const map0 = initWorldMap;
+initWorldMap = coords => {
+  map0(coords || getActiveBarber()?.coords || null);
+  if (!mapInstance) return;
+  db.barbers.filter(b => b.coords).forEach(b => L.circleMarker([b.coords.lat, b.coords.lng], { radius: 9, color: '#eab308', fillOpacity: 0.8 }).addTo(mapInstance)
+    .bindPopup(`<b>${esc(b.name)}</b><br><button onclick="openSalonModal('${esc(b.id)}')">عرض الصالون</button>`));
+};
+setInterval(async () => {
+  if (!session || !['barberQueue', 'support'].includes(currentModal) || document.activeElement?.tagName === 'INPUT') return;
+  if (document.getElementById('chatInput')?.value || pendingChatAttachment || isRecordingVoice) return;
+  const type = currentModal;
+  await loadData();
+  if (currentModal !== type) return;
+  type === 'support' ? renderSupportModal() : openModal(type);
+}, 10000);
+</script>
+<script>
+async function enablePush() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return showToast('المتصفح ده مايدعمش الإشعارات، استخدم Chrome');
+  try {
+    if (await Notification.requestPermission() !== 'granted') return showToast('لازم تسمح بالإشعارات');
+    await navigator.serviceWorker.register('sw.js');
+    const reg = await navigator.serviceWorker.ready;
+    const key = Uint8Array.from(atob('BIAbClXIMWIZMNmNi_pf9tF5Hd3rpytoZWKvbluQiG5TkdCQNHI28SbXwEzunQFGXhkjEfnPVztKG4EpsZSz7Ik'.replace(/-/g, '+').replace(/_/g, '/')), x => x.charCodeAt(0));
+    const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    const { error } = await sb.from('push_subs').upsert({ user_id: session.id, sub: sub.toJSON() });
+    showToast(error ? 'تعذر التفعيل: ' + error.message : 'تم تفعيل تنبيه الدور');
+  } catch (e) { showToast('تعذر التفعيل: ' + e.message); }
+}
+const render1 = renderRoleContent;
+renderRoleContent = () => { render1(); if (session.role === 'client') document.getElementById('roleContent').insertAdjacentHTML('afterbegin', '<button class="btn btn-gold w-full py-2.5 text-xs" onclick="enablePush()">🔔 فعّل تنبيه الدور على الموبايل</button>'); };
+const logout1 = logout;
+logout = async () => { if (session) await sb.from('push_subs').delete().eq('user_id', session.id); await logout1(); };
+</script>
 </body>
 </html>
