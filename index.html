@@ -1382,14 +1382,25 @@ async function run(q, ok) {
   if (ok) showToast(ok);
   await loadData(); return true;
 }
+const galleryCache = new Map(), mediaCache = new Map();
+let msgCache = [], msgOwner = null;
+async function fetchMessages(uid) {
+  if (msgOwner !== uid) { msgOwner = uid; msgCache = []; mediaCache.clear(); }
+  const last = msgCache[msgCache.length - 1]?.id;
+  const q = sb.from('messages').select('id,thread_id,sender_id,sender,body,media_type,created_at');
+  const { data, error } = await (last ? q.gt('id', last).order('id').limit(500) : q.order('id', { ascending: false }).limit(500));
+  if (error) return { error };
+  if (msgOwner === uid) for (const m of last ? data : data.reverse()) if (!msgCache.some(x => x.id === m.id)) msgCache.push(m);
+  return { data: msgCache };
+}
 async function loadData() {
   const { data: { session: auth } } = await sb.auth.getSession();
   if (!auth) { session = null; return; }
   const uid = auth.user.id;
   const res = await Promise.all([
-    sb.from('profiles').select('*'), sb.from('salons').select('*'),
+    sb.from('profiles').select('*'), sb.from('salons').select('id,name,area,approved,services,timer,coords'),
     sb.from('queue').select('*').order('id'), sb.rpc('queue_counts'),
-    sb.from('messages').select('*').order('id', { ascending: false }).limit(50),
+    fetchMessages(uid),
     sb.from('ads').select('*').order('id', { ascending: false }).limit(20)]);
   const bad = res.find(r => r.error);
   if (bad) { supabaseSyncStatus = 'offline'; showToast('خطأ في قاعدة البيانات: ' + bad.error.message); return; }
@@ -1402,13 +1413,13 @@ async function loadData() {
   db.barbers = salons.map(s => {
     const n = Number(counts.find(c => c.salon_id === s.id)?.n || 0);
     const rows = queue.filter(q => q.salon_id === s.id).map(q => ({ id: String(q.id), clientName: q.client_name }));
-    return { ...s, queue: s.id === uid || me.is_admin ? rows : Array(n).fill({}), services: s.services || [], gallery: s.gallery || [], timer: s.timer || { running: false } };
+    return { ...s, queue: s.id === uid || me.is_admin ? rows : Array(n).fill({}), services: s.services || [], gallery: galleryCache.get(s.id) || [], timer: s.timer || { running: false } };
   });
   db.clients = profiles.filter(p => p.role === 'client' && !p.is_admin);
   db.blockedUsers = profiles.filter(p => p.blocked).map(p => p.username);
   db.pendingSubscriptions = db.barbers.filter(b => !b.approved).map(b => ({ id: b.id, salonName: b.name, area: b.area, username: profiles.find(p => p.id === b.id)?.username || '' }));
   profiles.filter(p => p.last_seen && Date.now() - new Date(p.last_seen) < 120000).forEach(p => db.onlineUsers[p.id] = { role: p.role, lastSeen: Date.now() });
-  db.supportMessages = msgs.reverse().map(m => ({ sender: m.sender, senderId: m.sender_id, threadId: m.thread_id, text: m.body, mediaType: m.media_type, mediaUrl: m.media_url }));
+  db.supportMessages = msgs.map(m => ({ id: m.id, sender: m.sender, senderId: m.sender_id, threadId: m.thread_id, text: m.body, mediaType: m.media_type, mediaUrl: mediaCache.get(m.id) || null }));
   db.ads = ads.map(a => ({ text: a.body }));
   const seen = Number(localStorage.getItem('halaqi_seen_ad') || 0);
   db.notifications = ads.map(a => ({ id: a.id, text: 'إعلان جديد: ' + a.body, read: a.id <= seen }));
@@ -1439,7 +1450,12 @@ handleAuthSubmit = async e => {
 const baseLogout = logout;
 logout = async () => { await sb.auth.signOut(); db = defaultDB(); closeModal(); baseLogout(); };
 const mine = () => getActiveBarber();
-const patch = (change, ok) => run(sb.from('salons').update(change).eq('id', session.id), ok);
+const patch = async (change, ok) => {
+  if (change.gallery) galleryCache.set(session.id, change.gallery);
+  const done = await run(sb.from('salons').update(change).eq('id', session.id), ok);
+  if (!done && change.gallery) galleryCache.delete(session.id);
+  return done;
+};
 joinQueue = async id => { if (await run(sb.from('queue').insert({ salon_id: id, client_id: session.id, client_name: session.name }), 'تمت إضافتك إلى الطابور')) { closeModal(); renderRoleContent(); } };
 addQueueClient = async () => { const n = document.getElementById('newQueueName').value.trim(); if (n && await run(sb.from('queue').insert({ salon_id: session.id, client_name: n }))) openModal('barberQueue'); };
 removeQueueClient = async id => { if (await run(sb.from('queue').delete().eq('id', id))) openModal('barberQueue'); };
@@ -1474,7 +1490,7 @@ approveSub = async id => { if (await run(sb.rpc('approve_salon', { target: id })
 addAd = async () => { const body = document.getElementById('adText').value.trim(); if (body && await run(sb.from('ads').insert({ body }))) openModal('adminAds'); };
 blockUser = async () => { const uname = document.getElementById('blockUserInput').value.trim(); if (uname && await run(sb.rpc('block_user', { uname }), 'تم الحظر')) openModal('adminSecurity'); };
 setInterval(async () => {
-  if (!session || !document.getElementById('modalBackdrop').classList.contains('hidden') || document.activeElement?.tagName === 'INPUT') return;
+  if (document.hidden || !session || !document.getElementById('modalBackdrop').classList.contains('hidden') || document.activeElement?.tagName === 'INPUT') return;
   const q = document.getElementById('clientSearchInput')?.value;
   await loadData();
   if (!session) return;
@@ -1568,7 +1584,7 @@ initWorldMap = coords => {
     .bindPopup(`<b>${esc(b.name)}</b><br><button onclick="openSalonModal('${esc(b.id)}')">عرض الصالون</button>`));
 };
 setInterval(async () => {
-  if (!session || !['barberQueue', 'support'].includes(currentModal) || document.activeElement?.tagName === 'INPUT') return;
+  if (document.hidden || !session || !['barberQueue', 'support'].includes(currentModal) || document.activeElement?.tagName === 'INPUT') return;
   if (document.getElementById('chatInput')?.value || pendingChatAttachment || isRecordingVoice) return;
   const type = currentModal;
   await loadData();
@@ -1593,6 +1609,47 @@ const render1 = renderRoleContent;
 renderRoleContent = () => { render1(); if (session.role === 'client') document.getElementById('roleContent').insertAdjacentHTML('afterbegin', '<button class="btn btn-gold w-full py-2.5 text-xs" onclick="enablePush()">🔔 فعّل تنبيه الدور على الموبايل</button>'); };
 const logout1 = logout;
 logout = async () => { if (session) await sb.from('push_subs').delete().eq('user_id', session.id); await logout1(); };
+</script>
+<script>
+async function loadGallery(id) {
+  if (!galleryCache.has(id)) {
+    const { data, error } = await sb.from('salons').select('gallery').eq('id', id).single();
+    if (error) return showToast('تعذر تحميل الصور');
+    galleryCache.set(id, data.gallery || []);
+  }
+  const b = db.barbers.find(x => x.id === id);
+  if (b) b.gallery = galleryCache.get(id);
+}
+const salon2 = openSalonModal;
+openSalonModal = async id => { await loadGallery(id); salon2(id); };
+const open2 = openModal;
+openModal = async type => {
+  if (type === 'barberGallery') { await loadGallery(session.id); if (!galleryCache.has(session.id)) return; }
+  open2(type);
+};
+const chat2 = renderSupportModal;
+renderSupportModal = () => {
+  chat2();
+  const need = db.supportMessages.filter(m => m.mediaType && !m.mediaUrl && (session.role !== 'admin' || m.threadId === adminThread) && !mediaCache.has(m.id)).slice(-10).map(m => m.id);
+  if (!need.length) return;
+  need.forEach(id => mediaCache.set(id, null));
+  sb.from('messages').select('id,media_url').in('id', need).then(({ data }) => {
+    if (!data) return need.forEach(id => mediaCache.delete(id));
+    data.forEach(r => mediaCache.set(r.id, r.media_url));
+    db.supportMessages.forEach(m => { if (mediaCache.get(m.id)) m.mediaUrl = mediaCache.get(m.id); });
+    if (currentModal === 'support' && !document.getElementById('chatInput')?.value) renderSupportModal();
+  });
+};
+const render2 = renderRoleContent;
+renderRoleContent = () => {
+  render2();
+  if (session.role === 'barber' && !mine()?.approved) document.getElementById('roleContent').insertAdjacentHTML('afterbegin', '<div class="card p-3 text-xs text-center">⏳ حسابك مستني موافقة الإدارة، ومش هيظهر للعملاء قبلها</div>');
+};
+downloadIndexHtml = async () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([await (await fetch(location.href)).text()], { type: 'text/html' }));
+  a.download = 'index.html'; a.click(); URL.revokeObjectURL(a.href);
+};
 </script>
 </body>
 </html>
