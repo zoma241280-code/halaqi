@@ -1035,7 +1035,7 @@
         const onlineCount = Object.values(db.onlineUsers || {}).filter(u => Date.now() - (u.lastSeen || 0) < 120000).length;
         openRawModal(`
           <div class="flex items-center justify-between">
-            <div class="font-black text-sm" style="color: var(--gold);">⚡ زر المبرمج الخاص (vieron)</div>
+            <div class="font-black text-sm" style="color: var(--gold);">⚡ زر المبرمج الخاص</div>
             <button class="btn px-3 py-1 text-xs" onclick="closeModal()">إغلاق</button>
           </div>
           <div class="card p-3 text-xs space-y-1">
@@ -1398,7 +1398,7 @@ async function loadData() {
   if (!auth) { session = null; return; }
   const uid = auth.user.id;
   const res = await Promise.all([
-    sb.from('profiles').select('*'), sb.from('salons').select('id,name,area,approved,services,timer,coords'),
+    sb.from('profiles').select('*'), sb.from('salons').select('id,name,area,approved,services,timer,coords,rejected'),
     sb.from('queue').select('*').order('id'), sb.rpc('queue_counts'),
     fetchMessages(uid),
     sb.from('ads').select('*').order('id', { ascending: false }).limit(20)]);
@@ -1417,10 +1417,11 @@ async function loadData() {
   });
   db.clients = profiles.filter(p => p.role === 'client' && !p.is_admin);
   db.blockedUsers = profiles.filter(p => p.blocked).map(p => p.username);
-  db.pendingSubscriptions = db.barbers.filter(b => !b.approved).map(b => ({ id: b.id, salonName: b.name, area: b.area, username: profiles.find(p => p.id === b.id)?.username || '' }));
+  db.pendingSubscriptions = db.barbers.filter(b => !b.approved && !b.rejected).map(b => ({ id: b.id, salonName: b.name, area: b.area, username: profiles.find(p => p.id === b.id)?.username || '' }));
   profiles.filter(p => p.last_seen && Date.now() - new Date(p.last_seen) < 120000).forEach(p => db.onlineUsers[p.id] = { role: p.role, lastSeen: Date.now() });
   db.supportMessages = msgs.map(m => ({ id: m.id, sender: m.sender, senderId: m.sender_id, threadId: m.thread_id, text: m.body, mediaType: m.media_type, mediaUrl: mediaCache.get(m.id) || null }));
-  db.ads = ads.map(a => ({ text: a.body }));
+  db.ads = ads.map(a => ({ id: a.id, text: a.body }));
+  db.allUsers = profiles;
   const seen = Number(localStorage.getItem('halaqi_seen_ad') || 0);
   db.notifications = ads.map(a => ({ id: a.id, text: 'إعلان جديد: ' + a.body, read: a.id <= seen }));
   const salon = db.barbers.find(b => b.id === uid);
@@ -1650,6 +1651,253 @@ downloadIndexHtml = async () => {
   a.href = URL.createObjectURL(new Blob([await (await fetch(location.href)).text()], { type: 'text/html' }));
   a.download = 'index.html'; a.click(); URL.revokeObjectURL(a.href);
 };
+</script>
+<style>#appShell header { position: relative; z-index: 40; }</style>
+<script>
+let catalogCache = null;
+const tile = (icon, label, action) => `<div class="video-tile" onclick="${action}"><div class="tile-icon">${icon}</div><div class="font-extrabold text-sm">${label}</div></div>`;
+function waitCards() {
+  return bookings.map(k => {
+    const b = db.barbers.find(x => x.id === k.salon_id), t = b?.timer, ahead = Number(k.ahead);
+    if (!b) return '';
+    const live = t?.running && t.endAt > Date.now();
+    const time = !ahead ? 'دورك دلوقتي ✂️' : live ? `<span data-end="${Number(t.endAt) + (ahead - 1) * Number(t.remainingSec) * 1000}">${left({ endAt: t.endAt + (ahead - 1) * t.remainingSec * 1000 })}</span>` : 'الحلاق لسه ماشغلش العداد';
+    return `<div class="card p-4 text-center space-y-1"><div class="text-xs">⏱️ الوقت المتبقي على دورك تقريباً في ${esc(b.name)}</div><div class="font-black text-2xl" style="color: var(--gold);">${time}</div></div>`;
+  }).join('');
+}
+const render3 = renderRoleContent;
+renderRoleContent = () => {
+  render3();
+  const main = document.getElementById('roleContent');
+  if (session.role === 'admin') main.querySelector('.video-tiles')?.insertAdjacentHTML('beforeend', tile('💈', 'كتالوج القصات', "openCatalog()"));
+  if (session.role !== 'client') return;
+  main.insertAdjacentHTML('afterbegin', waitCards() + `<div class="video-tiles">${tile('💈', 'كتالوج القصات', 'openCatalog()')}${tile('🗺️', 'الخريطة', "openModal('area')")}${tile('💬', 'خدمة العملاء', "openModal('support')")}${tile('⚙️', 'الإعدادات', "openModal('settings')")}${tile('🚪', 'تسجيل خروج', 'logout()')}</div>`);
+};
+async function openCatalog() {
+  if (!catalogCache) {
+    const { data, error } = await sb.from('catalog').select('*').order('id', { ascending: false }).limit(30);
+    if (error) return showToast('تعذر تحميل الكتالوج: ' + error.message);
+    catalogCache = data;
+  }
+  const admin = session.role === 'admin';
+  currentModal = null;
+  openRawModal(`<div class="flex justify-between"><b>💈 كتالوج القصات</b><button class="btn px-3 py-1 text-xs" onclick="closeModal()">إغلاق</button></div>`
+    + (admin ? `<input id="catTitle" class="input" placeholder="اسم القصة"><input id="catFile" type="file" accept="image/*" class="input"><button class="btn btn-gold w-full py-2" onclick="addCatalog()">إضافة للكتالوج</button>` : '')
+    + `<div class="grid grid-cols-2 gap-2">${catalogCache.map(c => `<div class="card p-2 text-xs text-center space-y-1"><img src="${esc(c.url)}" class="w-full rounded-lg" alt="${esc(c.title)}"><div>${esc(c.title)}</div>${admin ? `<button class="btn w-full py-1" onclick="removeCatalog(${Number(c.id)})">حذف</button>` : ''}</div>`).join('')}</div>`
+    + (catalogCache.length ? '' : '<div class="text-xs text-center">لسه مفيش صور</div>'));
+}
+async function addCatalog() {
+  const f = document.getElementById('catFile').files[0], title = document.getElementById('catTitle').value.trim() || 'قصة';
+  if (!f) return showToast('اختر صورة');
+  try {
+    const { error } = await sb.from('catalog').insert({ title, url: await shrink(f, 500000) });
+    if (error) return showToast('تعذر الإضافة: ' + error.message);
+    catalogCache = null; openCatalog();
+  } catch { showToast('تعذر قراءة الصورة'); }
+}
+async function removeCatalog(id) {
+  if (!confirm('تمسح الصورة؟')) return;
+  const { error } = await sb.from('catalog').delete().eq('id', id);
+  if (error) return showToast('تعذر الحذف');
+  catalogCache = null; openCatalog();
+}
+const map3 = initWorldMap;
+initWorldMap = coords => { map3(coords); if (!coords && !getActiveBarber()?.coords) pickedLatLng = null; };
+const logout3 = logout;
+logout = async () => { catalogCache = null; await logout3(); };
+</script>
+<script>
+let userQuery = '';
+const head = t => `<div class="flex justify-between"><b>${t}</b><button class="btn px-3 py-1 text-xs" onclick="closeModal()">إغلاق</button></div>`;
+const act = (label, js) => `<button class="btn px-3 py-1.5 text-xs" onclick="${js}">${label}</button>`;
+const row = (title, sub, buttons) => `<div class="card p-3 text-xs space-y-2" data-name="${esc(title.toLowerCase())}"><b>${esc(title)}</b><div>${esc(sub)}</div><div class="flex gap-2 flex-wrap">${buttons}</div></div>`;
+function filterUsers(q) { userQuery = q; document.querySelectorAll('#userList [data-name]').forEach(el => el.style.display = el.dataset.name.includes(q.trim().toLowerCase()) ? '' : 'none'); }
+function showSalons() {
+  openRawModal(head('الاشتراكات والصالونات') + (db.barbers.map(b => row(b.name, (b.approved ? '✅ مفعّل' : b.rejected ? '❌ مرفوض' : '⏳ مستني') + ' • ' + (b.area || ''),
+    b.approved ? act('إيقاف', `setSalon('${esc(b.id)}',false,false)`) : act('قبول', `setSalon('${esc(b.id)}',true,false)`) + (b.rejected ? '' : act('رفض', `setSalon('${esc(b.id)}',false,true)`)))).join('') || '<div class="text-xs">لا يوجد صالونات</div>'));
+}
+function showUsers() {
+  const list = (db.allUsers || []).filter(u => !u.is_admin);
+  openRawModal(head('المستخدمين') + `<input class="input" placeholder="ابحث بالاسم" value="${esc(userQuery)}" oninput="filterUsers(this.value)"><div id="userList" class="space-y-2">`
+    + list.map(u => row(u.username, (u.role === 'barber' ? 'حلاق' : 'عميل') + (u.blocked ? ' • محظور' : ''),
+      act(u.blocked ? 'فك الحظر' : 'حظر', `setBlock('${esc(u.id)}',${!u.blocked})`) + act('تغيير كلمة السر', `changePass('${esc(u.id)}')`))).join('') + '</div>');
+  filterUsers(userQuery);
+}
+function showAds() {
+  openRawModal(head('الإعلانات') + '<input id="adText" class="input" placeholder="نص الإعلان..."><button class="btn btn-gold w-full py-2 text-xs" onclick="addAd()">نشر</button>'
+    + db.ads.map(a => row(a.text, '', act('حذف', `removeAd(${Number(a.id)})`))).join(''));
+}
+async function setSalon(target, ok, rej) {
+  if (!ok && !confirm(rej ? 'ترفض الصالون ده؟' : 'توقف الصالون ده؟')) return;
+  if (await run(sb.rpc('set_salon', { target, ok, rej }), 'تم')) showSalons();
+}
+async function setBlock(target, val) {
+  if (val && !confirm('تحظر المستخدم ده؟')) return;
+  const { data, error } = await sb.rpc('set_block', { target, val });
+  showToast(data && !error ? 'تم' : 'تعذر التنفيذ');
+  await loadData(); showUsers();
+}
+async function changePass(id) {
+  const user = db.allUsers.find(u => u.id === id);
+  const newpass = prompt('كلمة السر الجديدة لـ ' + user.username + ' (6 حروف على الأقل)');
+  if (!newpass) return;
+  const { data, error } = await sb.rpc('reset_password', { uname: user.username, newpass: newpass.trim() });
+  showToast(data && !error ? 'تم تغيير كلمة السر' : 'تعذر التغيير');
+}
+async function removeAd(id) { if (confirm('تحذف الإعلان؟') && await run(sb.from('ads').delete().eq('id', id), 'تم الحذف')) showAds(); }
+const open4 = openModal;
+openModal = type => {
+  const own = session?.role === 'admin' && { adminSubs: showSalons, adminSecurity: showUsers, adminAds: showAds }[type];
+  if (own) { currentModal = null; return own(); }
+  const out = open4(type);
+  if (type === 'settings' && session.role === 'admin') document.getElementById('setName').type = 'hidden';
+  return out;
+};
+const render4 = renderRoleContent;
+renderRoleContent = () => {
+  render4();
+  if (session.role === 'barber' && mine()?.rejected) document.getElementById('roleContent').insertAdjacentHTML('afterbegin', '<div class="card p-3 text-xs text-center">❌ طلب الصالون اترفض، تواصل مع خدمة العملاء</div>');
+};
+</script>
+<script>
+let seenQueue = null, seenOwner = null, typedName = '';
+const load5 = loadData;
+loadData = async () => {
+  await load5();
+  if (session?.role !== 'barber') { seenQueue = null; return; }
+  const q = mine()?.queue || [];
+  if (seenQueue && seenOwner === session.id) {
+    for (const item of q.filter(x => !seenQueue.has(x.id))) {
+      const text = 'حجز جديد: ' + item.clientName;
+      db.notifications.unshift({ id: 0, text, read: false });
+      showToast(text); navigator.vibrate?.(300);
+    }
+    updateNotifBadge();
+  }
+  seenOwner = session.id; seenQueue = new Set(q.map(x => x.id));
+};
+pullSupabase = loadData;
+const add5 = addQueueClient;
+addQueueClient = async () => {
+  seenQueue = null; typedName = '';
+  await add5();
+};
+const remove5 = removeQueueClient;
+removeQueueClient = async id => { if (confirm('تحذف العميل من الطابور؟')) await remove5(id); };
+serveNextClient = async () => {
+  const first = mine()?.queue[0];
+  if (!first) return showToast('الطابور فارغ');
+  if (!confirm('تنهي دور ' + first.clientName + '؟')) return;
+  await remove5(first.id);
+  const b = mine(), dur = Number(b?.timer?.remainingSec || 0);
+  if (!dur || b.queue.some(x => x.id === first.id)) return;
+  const more = b.queue.length > 0;
+  if (await patch({ timer: { running: more, remainingSec: dur, endAt: more ? Date.now() + dur * 1000 : 0 } })) openModal('barberQueue');
+};
+async function editPrice(i) {
+  const list = mine().services;
+  const price = prompt('السعر الجديد لـ ' + list[i].name, list[i].price)?.trim();
+  if (price && await patch({ services: list.map((s, j) => j === i ? { ...s, price } : s) }, 'تم تعديل السعر')) openModal('barberGallery');
+}
+document.addEventListener('input', e => { if (e.target.id === 'newQueueName') typedName = e.target.value; });
+const open5 = openModal;
+openModal = async type => {
+  await open5(type);
+  if (type === 'barberQueue' && typedName) document.getElementById('newQueueName').value = typedName;
+  if (type === 'barberGallery' && currentModal === type) document.getElementById('modalCard').insertAdjacentHTML('beforeend',
+    `<div class="card p-3 space-y-2 text-xs"><b>تعديل الأسعار</b>${mine().services.map((s, i) => `<button class="btn w-full py-2" onclick="editPrice(${i})">✏️ ${esc(s.name)} - ${esc(s.price)} ج.م</button>`).join('')}</div>`);
+};
+const close5 = closeModal;
+closeModal = () => { typedName = ''; close5(); };
+</script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script>
+const SALON_KEY = 'halaqi_salon';
+const fromLink = new URLSearchParams(location.search).get('s');
+if (/^[0-9a-f-]{36}$/i.test(fromLink || '')) localStorage.setItem(SALON_KEY, fromLink);
+const salonLink = () => location.origin + location.pathname + '?s=' + session.id;
+function makeQR() {
+  const qr = qrcode(0, 'M'); qr.addData(salonLink()); qr.make();
+  const n = qr.getModuleCount(), cell = 12, pad = 48, c = document.createElement('canvas');
+  c.width = c.height = n * cell + pad * 2;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) g.fillRect(pad + x * cell, pad + y * cell, cell, cell);
+  return c.toDataURL('image/png');
+}
+function openSalonLink() {
+  currentModal = null;
+  const img = window.qrcode ? makeQR() : '';
+  openRawModal(`<div class="flex justify-between"><b>🔗 لينك الصالون</b><button class="btn px-3 py-1 text-xs" onclick="closeModal()">إغلاق</button></div>
+    <div class="card p-3 text-xs" dir="ltr" style="word-break: break-all;">${esc(salonLink())}</div>
+    <div class="flex gap-2"><button class="btn btn-gold flex-1 py-2 text-xs" onclick="copyLink()">نسخ</button><button class="btn flex-1 py-2 text-xs" onclick="shareLink()">مشاركة</button></div>`
+    + (img ? `<img src="${img}" alt="QR" class="w-full rounded-xl"><a class="btn block text-center w-full py-2 text-xs" href="${img}" download="halaqi-qr.png">⬇️ تحميل الباركود</a>` : '<div class="text-xs">تعذر تحميل الباركود</div>'));
+}
+async function copyLink() { try { await navigator.clipboard.writeText(salonLink()); showToast('تم النسخ'); } catch { showToast('انسخ اللينك يدوي'); } }
+async function shareLink() {
+  if (!navigator.share) return copyLink();
+  try { await navigator.share({ title: 'حلاقي ستايل', text: 'احجز دورك عند ' + session.name, url: salonLink() }); } catch {}
+}
+const render6 = renderRoleContent;
+renderRoleContent = () => {
+  render6();
+  if (session.role === 'barber' && mine()?.approved) document.getElementById('roleContent').querySelector('.video-tiles')?.insertAdjacentHTML('beforeend', tile('🔗', 'لينك الصالون', 'openSalonLink()'));
+};
+const enter6 = enterApp;
+enterApp = () => {
+  enter6();
+  const id = localStorage.getItem(SALON_KEY);
+  if (!id) return;
+  localStorage.removeItem(SALON_KEY);
+  history.replaceState(null, '', location.pathname);
+  if (session.role !== 'client') return;
+  if (db.barbers.some(b => b.id === id)) openSalonModal(id);
+  else showToast('الصالون ده مش متاح حالياً');
+};
+window.addEventListener('load', () => setTimeout(() => { if (!session && localStorage.getItem(SALON_KEY)) showToast('سجل دخول أو اعمل حساب عميل عشان تحجز'); }, 1500));
+</script>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+<style>
+:root { --panel: rgba(17, 18, 23, 0.94); --border: rgba(234, 179, 8, 0.16); }
+.card { border-radius: 16px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 12px 32px rgba(0,0,0,0.45); }
+.btn { border-radius: 12px; min-height: 40px; }
+.btn-gold { background: linear-gradient(180deg, #facc15, #eab308); box-shadow: 0 6px 18px rgba(234,179,8,0.22); }
+.input { border-radius: 12px; min-height: 46px; }
+button:focus-visible, a:focus-visible, .input:focus-visible, .video-tile:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+#appShell header { border-top: 3px solid var(--gold); }
+.logo-frame { border: 1px solid var(--gold); box-shadow: 0 0 0 7px rgba(234,179,8,0.08), 0 0 40px rgba(234,179,8,0.18); }
+.video-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.video-tile { background: var(--panel); border-color: var(--border); border-radius: 16px; min-height: 112px; }
+.tile-icon { width: 52px; height: 52px; border-radius: 14px; display: flex; align-items: center; justify-content: center; background: rgba(234,179,8,0.1) !important; color: var(--gold) !important; border: 1px solid var(--border); }
+.tile-icon svg { width: 26px; height: 26px; }
+#modalCard { border-top: 3px solid var(--gold); max-height: 88vh; overflow-y: auto; }
+</style>
+<script>
+const ICONS = {
+  '🗄': '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  '⚡': '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  '⬇': '<path d="M12 3v12m-5-5 5 5 5-5M4 21h16"/>',
+  '✅': '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  '📢': '<path d="M3 10v4h4l10 5V5L7 10zM20 9v6"/>',
+  '👥': '<circle cx="9" cy="8" r="3.5"/><path d="M2 21c0-8 14-8 14 0M16 5a3.5 3.5 0 0 1 0 7M18 15c3 .5 4 3 4 6"/>',
+  '⏱': '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/>',
+  '🖼': '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m4 19 6-5 4 3 3-3 4 4"/>',
+  '⚙': '<path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  '💈': '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8 16M14.5 14.5 20 20M8 8l4 4"/>',
+  '🗺': '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/>',
+  '💬': '<path d="M4 4h16v12H9l-5 4z"/>',
+  '🚪': '<path d="M14 4H5v16h9M10 12h11m-4-4 4 4-4 4"/>',
+  '🔗': '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>',
+  '🛡': '<path d="M12 2 4 5v6c0 5 3.500 9 8 11 4.500-2 8-6 8-11V5z"/>'
+};
+function paintIcons() {
+  document.querySelectorAll('.tile-icon').forEach(el => {
+    const path = ICONS[el.textContent.trim().replace('\uFE0F', '')];
+    if (path) el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+  });
+}
+new MutationObserver(paintIcons).observe(document.getElementById('roleContent'), { childList: true, subtree: true });
+paintIcons();
 </script>
 </body>
 </html>
