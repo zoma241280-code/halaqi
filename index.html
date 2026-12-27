@@ -1524,7 +1524,7 @@ pullSupabase = loadData;
 async function cancelBooking(id) { if (await run(sb.from('queue').delete().eq('id', Number(id)), 'تم إلغاء الحجز')) { closeModal(); renderRoleContent(); } }
 const cancelRow = k => { const b = db.barbers.find(x => x.id === k.salon_id); return b ? `<div class="card p-3 text-xs flex items-center justify-between gap-2"><span>${esc(b.name)} • قدامك ${Number(k.ahead)}${timerTag(b)}</span><button class="btn px-3 py-1.5" onclick="cancelBooking(${Number(k.id)})">إلغاء الحجز</button></div>` : ''; };
 const render0 = renderRoleContent;
-renderRoleContent = () => { render0(); if (session.role === 'client') document.getElementById('roleContent').insertAdjacentHTML('afterbegin', bookings.map(cancelRow).join('')); };
+renderRoleContent = () => { render0(); };
 const salon0 = openSalonModal;
 openSalonModal = id => {
   salon0(id); currentModal = null;
@@ -1603,7 +1603,7 @@ async function enablePush() {
     const key = Uint8Array.from(atob('BIAbClXIMWIZMNmNi_pf9tF5Hd3rpytoZWKvbluQiG5TkdCQNHI28SbXwEzunQFGXhkjEfnPVztKG4EpsZSz7Ik'.replace(/-/g, '+').replace(/_/g, '/')), x => x.charCodeAt(0));
     const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     const { error } = await sb.from('push_subs').upsert({ user_id: session.id, sub: sub.toJSON() });
-    showToast(error ? 'تعذر التفعيل: ' + error.message : 'تم تفعيل تنبيه الدور');
+    showToast(error ? 'تعذر التفعيل: ' + error.message : 'تم تفعيل الإشعارات');
   } catch (e) { showToast('تعذر التفعيل: ' + e.message); }
 }
 const render1 = renderRoleContent;
@@ -1662,7 +1662,7 @@ function waitCards() {
     if (!b) return '';
     const live = t?.running && t.endAt > Date.now();
     const time = !ahead ? 'دورك دلوقتي ✂️' : live ? `<span data-end="${Number(t.endAt) + (ahead - 1) * Number(t.remainingSec) * 1000}">${left({ endAt: t.endAt + (ahead - 1) * t.remainingSec * 1000 })}</span>` : 'الحلاق لسه ماشغلش العداد';
-    return `<div class="card p-4 text-center space-y-1"><div class="text-xs">⏱️ الوقت المتبقي على دورك تقريباً في ${esc(b.name)}</div><div class="font-black text-2xl" style="color: var(--gold);">${time}</div></div>`;
+    return `<div class="card p-4 text-center space-y-1"><div class="text-xs">⏱️ الوقت المتبقي على دورك تقريباً في ${esc(b.name)}</div><div class="font-black text-2xl" style="color: var(--gold);">${time}</div><div class="text-xs">قدامك ${ahead}</div><button class="btn px-4 py-1.5 text-xs" onclick="cancelBooking(${Number(k.id)})">إلغاء الحجز</button></div>`;
   }).join('');
 }
 const render3 = renderRoleContent;
@@ -1898,6 +1898,10 @@ function paintIcons() {
 }
 new MutationObserver(paintIcons).observe(document.getElementById('roleContent'), { childList: true, subtree: true });
 paintIcons();
+</script>
+<script>
+const render7 = renderRoleContent;
+renderRoleContent = () => { render7(); if (session.role === 'barber') document.getElementById('roleContent').insertAdjacentHTML('afterbegin', '<button class="btn w-full py-2.5 text-xs" onclick="enablePush()">🔔 فعّل إشعار الحجز الجديد على الموبايل</button>'); };
 </script>
 </body>
 </html>
