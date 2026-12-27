@@ -1412,7 +1412,7 @@ async function loadData() {
   db = defaultDB();
   db.barbers = salons.map(s => {
     const n = Number(counts.find(c => c.salon_id === s.id)?.n || 0);
-    const rows = queue.filter(q => q.salon_id === s.id).map(q => ({ id: String(q.id), clientName: q.client_name + (q.service ? ' • ' + q.service : '') }));
+    const rows = queue.filter(q => q.salon_id === s.id).map(q => ({ id: String(q.id), clientName: q.client_name + (q.service ? ' • ' + q.service : '') + (q.staff ? ' • مع ' + q.staff : '') + (q.people > 1 ? ' • ' + q.people + ' أفراد' : '') + (q.note ? ' • ✂️ ' + q.note : ''), clientId: q.client_id }));
     return { ...s, queue: s.id === uid || me.is_admin ? rows : Array(n).fill({}), services: s.services || [], gallery: galleryCache.get(s.id) || [], timer: s.timer || { running: false } };
   });
   db.clients = profiles.filter(p => p.role === 'client' && !p.is_admin);
@@ -1958,7 +1958,7 @@ openSalonModal = async id => {
 };
 async function cancelAppt(id) { if (confirm('تلغي الميعاد؟') && await run(sb.from('appointments').delete().eq('id', id), 'تم الإلغاء')) { if (session.role === 'barber') showAppts(); else renderRoleContent(); } }
 async function finishAppt(id) { if (confirm('الميعاد خلص؟') && await run(sb.rpc('finish_appt', { aid: id }), 'تم')) showAppts(); }
-const apptCard = a => `<div class="card p-3 text-xs space-y-2"><b>${esc(session.role === 'barber' ? a.client_name : db.barbers.find(b => b.id === a.salon_id)?.name || 'صالون')}</b><div>📅 ${when(a.at)}${a.service ? ' • ' + esc(a.service) : ''}</div><div class="flex gap-2">${session.role === 'barber' ? `<button class="btn btn-gold px-3 py-1" onclick="finishAppt(${Number(a.id)})">تم</button>` : ''}<button class="btn px-3 py-1" onclick="cancelAppt(${Number(a.id)})">إلغاء</button></div></div>`;
+const apptCard = a => `<div class="card p-3 text-xs space-y-2"><b>${esc(session.role === 'barber' ? a.client_name : db.barbers.find(b => b.id === a.salon_id)?.name || 'صالون')}</b><div>📅 ${when(a.at)}${a.service ? ' • ' + esc(a.service) : ''}${a.people > 1 ? ' • ' + Number(a.people) + ' أفراد' : ''}${a.note ? ' • ✂️ ' + esc(a.note) : ''}</div><div class="flex gap-2">${session.role === 'barber' ? `<button class="btn btn-gold px-3 py-1" onclick="finishAppt(${Number(a.id)})">تم</button>` : ''}<button class="btn px-3 py-1" onclick="cancelAppt(${Number(a.id)})">إلغاء</button></div></div>`;
 function showAppts() { currentModal = null; openRawModal(titleBar('📅 المواعيد') + (appts.map(apptCard).join('') || '<div class="text-xs">مفيش مواعيد</div>')); }
 async function showReport() {
   const month = new Date(); month.setDate(1); month.setHours(0, 0, 0, 0);
@@ -1990,6 +1990,232 @@ renderRoleContent = () => {
   const main = document.getElementById('roleContent');
   if (session.role === 'client') main.insertAdjacentHTML('afterbegin', appts.map(apptCard).join(''));
   if (session.role === 'barber') main.querySelector('.video-tiles')?.insertAdjacentHTML('beforeend', tile('📅', 'المواعيد', 'showAppts()') + tile('📊', 'تقرير الأرباح', 'showReport()'));
+};
+</script>
+<script>
+let loyalty = false, myVisits = {};
+const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const load9 = loadData;
+loadData = async () => {
+  await load9();
+  if (!session) return;
+  const [info, set, v] = await Promise.all([sb.rpc('salon_info'), sb.from('app_settings').select('loyalty'), session.role === 'admin' ? { data: [] } : sb.from('visits').select('salon_id,client_id').limit(1000)]);
+  list(info.data).forEach(x => { const b = db.barbers.find(s => s.id === x.id); if (b) Object.assign(b, x); });
+  loyalty = !!list(set.data)[0]?.loyalty;
+  myVisits = {};
+  list(v.data).forEach(x => { const k = session.role === 'barber' ? x.client_id : x.salon_id; myVisits[k] = (myVisits[k] || 0) + 1; });
+  if (loyalty && session.role === 'barber') mine()?.queue.forEach(q => { if (q.clientId && (myVisits[q.clientId] || 0) % 6 === 5) q.clientName += ' 🎁 خصم 50%'; });
+};
+pullSupabase = loadData;
+const staffName = () => document.getElementById('stf')?.value || null;
+joinQueue = async id => { if (await run(sb.from('queue').insert({ salon_id: id, client_id: session.id, client_name: session.name, service: serviceName(), staff: staffName() }), 'تمت إضافتك إلى الطابور')) { closeModal(); renderRoleContent(); } };
+bookAt = async id => {
+  const at = document.getElementById('apTime').value;
+  if (!at) return showToast('اختار ميعاد');
+  if (await run(sb.from('appointments').insert({ salon_id: id, client_id: session.id, service: serviceName(), staff: staffName(), at }), 'تم حجز الميعاد')) { closeModal(); renderRoleContent(); }
+};
+let hours = {};
+fillSlots = taken => {
+  const day = document.getElementById('apDay').value, busy = new Set(taken.map(t => new Date(t).getTime())), out = [];
+  const mins = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
+  if (new Date(day + 'T12:00').getDay() !== hours.off_day) for (let m = mins(hours.open_from || '10:00'); m < mins(hours.open_to || '22:00'); m += 30) {
+    const d = new Date(`${day}T${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}:00`);
+    if (d > new Date() && !busy.has(d.getTime())) out.push(`<option value="${d.toISOString()}">${d.toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' })}</option>`);
+  }
+  document.getElementById('apTime').innerHTML = out.join('') || '<option value="">مفيش مواعيد في اليوم ده</option>';
+};
+const salon9 = openSalonModal;
+openSalonModal = async id => {
+  hours = db.barbers.find(x => x.id === id) || {};
+  await salon9(id);
+  const svc = document.getElementById('svc');
+  if (!svc || document.getElementById('stf')) return;
+  if (hours.staff?.length) svc.parentElement.insertAdjacentHTML('afterend', `<label>الحلاق<select id="stf" class="input"><option value="">أي حلاق</option>${hours.staff.map(n => `<option>${esc(n)}</option>`).join('')}</select></label>`);
+  if (hours.is_open === false) { document.querySelector('#modalCard [onclick^="joinQueue"]')?.remove(); svc.parentElement.insertAdjacentHTML('beforebegin', '<div>🔴 الصالون مقفول دلوقتي، تقدر تحجز ميعاد</div>'); }
+  if (loyalty) svc.parentElement.insertAdjacentHTML('beforebegin', `<div>🎁 ولاء: ${(myVisits[id] || 0) % 6} من 5 زيارات، والسادسة بنص السعر</div>`);
+  const refresh = async () => fillSlots(list((await sb.rpc('taken_staff', { s: id, st: staffName() })).data));
+  document.getElementById('apDay').onchange = refresh;
+  if (document.getElementById('stf')) document.getElementById('stf').onchange = refresh;
+  await refresh();
+};
+const salons9 = renderClientSalonList;
+renderClientSalonList = () => {
+  salons9();
+  db.barbers.forEach(b => document.querySelectorAll(`#roleContent [onclick="openSalonModal('${b.id}')"]`).forEach(el =>
+    el.insertAdjacentHTML('beforeend', `<div class="text-xs">${b.total ? '⭐ ' + Number(b.average) + ' (' + Number(b.total) + ')' : 'جديد'}${b.is_open === false ? ' • 🔴 مقفول' : ''}</div>`)));
+};
+async function toggleOpen() { if (await patch({ is_open: mine().is_open === false }, 'تم')) renderRoleContent(); }
+async function toggleLoyalty() { if (await run(sb.rpc('set_loyalty', { val: !loyalty }), 'تم')) renderRoleContent(); }
+async function saveHours() {
+  const v = id => document.getElementById(id).value;
+  if (v('hFrom') >= v('hTo')) return showToast('وقت القفل لازم يكون بعد الفتح');
+  await patch({ open_from: v('hFrom'), open_to: v('hTo'), off_day: +v('hOff'), staff: v('hStaff').split(/[,،]/).map(x => x.trim()).filter(Boolean) }, 'تم الحفظ');
+}
+const open9 = openModal;
+openModal = async type => {
+  await open9(type);
+  if (type !== 'settings' || session.role !== 'barber') return;
+  const b = mine();
+  document.getElementById('modalCard').insertAdjacentHTML('beforeend', `<div class="card p-3 space-y-2 text-xs"><b>مواعيد الشغل</b>
+    <label>من<input id="hFrom" type="time" class="input" value="${esc(b.open_from || '10:00')}"></label><label>إلى<input id="hTo" type="time" class="input" value="${esc(b.open_to || '22:00')}"></label>
+    <label>يوم الإجازة<select id="hOff" class="input"><option value="-1">مفيش</option>${DAYS.map((d, i) => `<option value="${i}" ${b.off_day === i ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+    <label>أسماء الحلاقين (بينهم فاصلة)<input id="hStaff" class="input" value="${esc((b.staff || []).join('، '))}"></label>
+    <button class="btn btn-gold w-full py-2" onclick="saveHours()">حفظ المواعيد</button></div>`);
+};
+const render9 = renderRoleContent;
+renderRoleContent = () => {
+  render9();
+  const add = html => document.getElementById('roleContent').insertAdjacentHTML('afterbegin', html);
+  if (session.role === 'barber') add(`<button class="btn w-full py-3 text-xs" onclick="toggleOpen()">${mine()?.is_open === false ? '🔴 الصالون مقفول، دوس للفتح' : '🟢 الصالون مفتوح، دوس للقفل'}</button>`);
+  if (session.role === 'admin') add(`<button class="btn w-full py-3 text-xs" onclick="toggleLoyalty()">🎁 نقط الولاء: ${loyalty ? 'شغالة، دوس للإيقاف' : 'مقفولة، دوس للتشغيل'}</button>`);
+};
+</script>
+<script>
+let prices = { 1: 100, 6: 500, 12: 1000 }, phones = {}, here = null;
+const PLANS = [[1, 'شهر'], [6, '6 شهور'], [12, 'سنة']];
+const favs = () => JSON.parse(localStorage.getItem('halaqi_favs') || '[]');
+const far = b => here && b.coords ? Math.hypot(b.coords.lat - here.lat, (b.coords.lng - here.lng) * Math.cos(here.lat * Math.PI / 180)) : 999;
+const sortSalons = () => db.barbers.sort((a, b) => favs().includes(b.id) - favs().includes(a.id) || far(a) - far(b));
+const load10 = loadData;
+loadData = async () => {
+  await load10();
+  if (!session) return;
+  const [extra, set, ph] = await Promise.all([sb.rpc('salon_extra'), sb.from('app_settings').select('prices'), session.role === 'barber' ? sb.rpc('my_clients') : { data: [] }]);
+  list(extra.data).forEach(x => { const b = db.barbers.find(s => s.id === x.id); if (b) Object.assign(b, x); });
+  prices = list(set.data)[0]?.prices || prices;
+  phones = Object.fromEntries(list(ph.data).map(x => [x.client_id, x.phone]));
+  sortSalons();
+};
+pullSupabase = loadData;
+const until = d => d && new Date(d) > new Date() ? 'ساري لحد ' + new Date(d).toLocaleDateString('ar-EG') : 'منتهي';
+function showPlans() {
+  currentModal = null;
+  openRawModal(titleBar('💳 الاشتراكات') + PLANS.map(([m, n]) => `<label class="text-xs">سعر ${n}<input id="pr${m}" type="number" min="0" class="input" value="${Number(prices[m])}"></label>`).join('')
+    + '<button class="btn btn-gold w-full py-2 text-xs" onclick="savePrices()">حفظ الأسعار</button>'
+    + db.barbers.map(b => `<div class="card p-3 text-xs space-y-2"><b>${esc(b.name)}</b><div>${until(b.paid_until)}</div><div class="flex gap-2">${PLANS.map(([m, n]) => `<button class="btn flex-1" onclick="addMonths('${esc(b.id)}',${m})">+ ${n}</button>`).join('')}</div></div>`).join(''));
+}
+async function savePrices() { const val = Object.fromEntries(PLANS.map(([m]) => [m, Math.max(0, +document.getElementById('pr' + m).value || 0)])); if (await run(sb.rpc('set_prices', { val }), 'تم حفظ الأسعار')) showPlans(); }
+async function addMonths(target, m) { if (confirm(`استلمت ${prices[m]} ج.م وتفعّل الاشتراك؟`) && await run(sb.rpc('add_months', { target, m }), 'تم التفعيل')) showPlans(); }
+function showMyPlan() {
+  currentModal = null;
+  openRawModal(titleBar('👑 اشتراك الصالون') + `<div class="text-xs">${until(mine()?.paid_until)}</div>` + PLANS.map(([m, n]) => `<div class="card p-3 flex justify-between text-xs"><b>${n}</b><span>${Number(prices[m])} ج.م</span></div>`).join('')
+    + '<div class="text-xs">ادفع للإدارة وابعتلهم في الشات علشان يفعّلوا الاشتراك.</div><button class="btn btn-gold w-full py-2 text-xs" onclick="openModal(\'support\')">فتح الشات</button>');
+}
+async function noShow(kind, rid) {
+  if (!confirm('العميل ماجاش؟') || !await run(sb.rpc('no_show', { kind, rid }), 'تم التسجيل')) return;
+  if (kind === 'queue') openModal('barberQueue'); else showAppts();
+}
+function clientTools(kind, rows) {
+  return `<div class="card p-3 space-y-2 text-xs"><b>التواصل والغياب</b>${rows.map(r => `<div class="flex justify-between items-center gap-2"><span>${esc(r.name)}</span><span class="flex gap-2">${phones[r.client] ? `<a class="btn px-3 py-1" aria-label="اتصال" href="tel:${esc(String(phones[r.client]).replace(/\D/g, ''))}">📞</a>` : ''}<button class="btn px-3 py-1" onclick="noShow('${kind}',${Number(r.id)})">ما جاش</button></span></div>`).join('')}</div>`;
+}
+const appts10 = showAppts;
+showAppts = () => { appts10(); if (session.role === 'barber' && appts.length) document.getElementById('modalCard').insertAdjacentHTML('beforeend', clientTools('appt', appts.map(a => ({ id: a.id, name: a.client_name, client: a.client_id })))); };
+async function savePhoneClient() { await run(sb.from('profiles').update({ phone: document.getElementById('myPhone').value.trim() }).eq('id', session.id), 'تم حفظ الرقم'); }
+async function saveOffer() { await patch({ offer: document.getElementById('offerIn').value.trim().slice(0, 120) }, 'تم حفظ العرض'); }
+const open10 = openModal;
+openModal = async type => {
+  if (type === 'upgrade' && session.role === 'barber') return showMyPlan();
+  await open10(type);
+  const add = html => document.getElementById('modalCard').insertAdjacentHTML('beforeend', html);
+  if (type === 'barberQueue') { const rows = mine().queue.filter(q => q.clientId).map(q => ({ id: q.id, name: q.clientName, client: q.clientId })); if (rows.length) add(clientTools('queue', rows)); }
+  if (type !== 'settings') return;
+  if (session.role === 'barber') add(`<input id="offerIn" class="input" maxlength="120" placeholder="عرض لعملائك (اختياري)" value="${esc(mine().offer || '')}"><button class="btn w-full py-2 text-xs" onclick="saveOffer()">حفظ العرض</button>`);
+  if (session.role === 'client') {
+    const { data } = await sb.from('profiles').select('phone').eq('id', session.id).single();
+    add(`<input id="myPhone" class="input" inputmode="tel" placeholder="رقم موبايلك" value="${esc(data?.phone || '')}"><button class="btn w-full py-2 text-xs" onclick="savePhoneClient()">حفظ الرقم</button>`);
+  }
+};
+function toggleFav(id) { const f = favs(); localStorage.setItem('halaqi_favs', JSON.stringify(f.includes(id) ? f.filter(x => x !== id) : [...f, id])); showToast(f.includes(id) ? 'اتشال من المفضلة' : 'اتضاف للمفضلة'); sortSalons(); }
+const salon10 = openSalonModal;
+openSalonModal = async id => {
+  await salon10(id);
+  if (session.role !== 'client') return;
+  const b = db.barbers.find(x => x.id === id);
+  document.getElementById('modalCard').insertAdjacentHTML('beforeend', (b?.offer ? `<div class="card p-3 text-xs">🏷️ ${esc(b.offer)}</div>` : '') + `<button class="btn w-full py-2 text-xs" onclick="toggleFav('${esc(id)}')">❤️ المفضلة</button>`);
+};
+function nearest() {
+  if (!navigator.geolocation) return showToast('الموقع مش متاح');
+  navigator.geolocation.getCurrentPosition(p => { here = { lat: p.coords.latitude, lng: p.coords.longitude }; sortSalons(); renderRoleContent(); showToast('اترتبت بالأقرب'); }, () => showToast('اسمح بالوصول للموقع'));
+}
+const render10 = renderRoleContent;
+renderRoleContent = () => {
+  render10();
+  const tiles = document.getElementById('roleContent').querySelector('.video-tiles');
+  if (session.role === 'client') tiles?.insertAdjacentHTML('beforeend', tile('📍', 'الأقرب ليك', 'nearest()'));
+  if (session.role === 'admin') tiles?.insertAdjacentHTML('beforeend', tile('💳', 'الاشتراك الشهري', 'showPlans()'));
+  if (session.role === 'barber') tiles?.insertAdjacentHTML('beforeend', tile('👑', 'اشتراكي', 'showMyPlan()'));
+};
+</script>
+<script>
+const PAY = [['فودافون كاش', '01028758781'], ['إنستاباي', '01004889904'], ['أورنج كاش', '01225039854']];
+async function copyNum(n) { try { await navigator.clipboard.writeText(n); showToast('تم نسخ الرقم'); } catch { showToast(n); } }
+const plan11 = showMyPlan;
+showMyPlan = () => {
+  plan11();
+  document.getElementById('modalCard').insertAdjacentHTML('beforeend', `<div class="card p-3 space-y-2 text-xs"><b>أرقام التحويل</b>${PAY.map(([n, num]) => `<div class="flex justify-between items-center gap-2"><span>${n}: <span dir="ltr">${num}</span></span><button class="btn px-3 py-1" onclick="copyNum('${num}')">نسخ</button></div>`).join('')}<div>بعد التحويل ابعت صورة الإيصال في الشات، والإدارة هتفعّل اشتراكك.</div></div>`);
+};
+const val = id => document.getElementById(id)?.value || null;
+const booking = id => {
+  localStorage.setItem('halaqi_last', JSON.stringify({ id, svc: val('svc'), stf: val('stf') }));
+  return { salon_id: id, client_id: session.id, service: val('svc'), staff: val('stf'), note: val('cut'), people: +val('ppl') || 1 };
+};
+joinQueue = async id => { if (await run(sb.from('queue').insert({ ...booking(id), client_name: session.name }), 'تمت إضافتك إلى الطابور')) { closeModal(); renderRoleContent(); } };
+bookAt = async id => { const at = val('apTime'); if (!at) return showToast('اختار ميعاد'); if (await run(sb.from('appointments').insert({ ...booking(id), at }), 'تم حجز الميعاد')) { closeModal(); renderRoleContent(); } };
+async function sendReview(id) {
+  const stars = +val('rvStars'), comment = (val('rvText') || '').trim().slice(0, 200);
+  await run(sb.from('ratings').upsert({ salon_id: id, client_id: session.id, stars, comment }), 'شكراً على رأيك');
+}
+const salon11 = openSalonModal;
+openSalonModal = async id => {
+  await salon11(id);
+  const svc = document.getElementById('svc');
+  if (session.role !== 'client' || !svc || document.getElementById('ppl')) return;
+  const [cat, rev, vis] = await Promise.all([sb.from('catalog').select('title').limit(30), sb.rpc('salon_reviews', { s: id }), sb.from('visits').select('id').eq('salon_id', id).limit(1)]);
+  if (document.getElementById('ppl')) return;
+  svc.parentElement.insertAdjacentHTML('afterend', `<label>عدد الأفراد<select id="ppl" class="input">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option>${n}</option>`).join('')}</select></label>
+    <label>القصة من الكتالوج<select id="cut" class="input"><option value="">من غير</option>${list(cat.data).map(c => `<option>${esc(c.title)}</option>`).join('')}</select></label>`);
+  document.getElementById('modalCard').insertAdjacentHTML('beforeend', list(rev.data).map(r => `<div class="card p-2 text-xs">${'⭐'.repeat(r.stars)}<div>${esc(r.comment)}</div></div>`).join('')
+    + (list(vis.data).length ? `<div class="card p-3 space-y-2 text-xs"><b>اكتب رأيك</b><select id="rvStars" class="input">${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${n} ⭐</option>`).join('')}</select><input id="rvText" class="input" maxlength="200" placeholder="تعليقك"><button class="btn w-full py-2" onclick="sendReview('${esc(id)}')">إرسال</button></div>` : ''));
+};
+async function rebook() {
+  const last = JSON.parse(localStorage.getItem('halaqi_last') || 'null');
+  if (!last || !db.barbers.some(b => b.id === last.id)) return showToast('مفيش حجز سابق');
+  await openSalonModal(last.id);
+  for (const k of ['svc', 'stf']) { const el = document.getElementById(k); if (el && last[k]) el.value = last[k]; }
+  document.getElementById('stf')?.dispatchEvent(new Event('change'));
+}
+const render11 = renderRoleContent;
+renderRoleContent = () => { render11(); if (session.role === 'client') document.getElementById('roleContent').querySelector('.video-tiles')?.insertAdjacentHTML('beforeend', tile('🔁', 'إعادة الحجز', 'rebook()')); };
+const EN = { 'حلاقي ستايل': 'Halaqi Style', 'تسجيل دخول': 'Log in', 'إنشاء حساب': 'Sign up', 'إنشاء حساب جديد': 'New account', 'إنشاء الحساب': 'Create account', '← رجوع': '← Back', 'عميل': 'Client', 'حلاق / صالون': 'Barber / Salon', 'اسم المستخدم': 'Username', 'كلمة السر': 'Password', 'المنطقة': 'Area', 'إغلاق': 'Close', 'الإعدادات': 'Settings', 'الخريطة': 'Map', 'خدمة العملاء': 'Support', 'تسجيل خروج': 'Log out', 'كتالوج القصات': 'Haircut catalog', 'الإشعارات': 'Notifications', 'الأقرب ليك': 'Nearest', 'إعادة الحجز': 'Book again', 'العداد المؤقت': 'Timer', 'الطابور المباشر': 'Live queue', 'أعمالي والأسعار': 'Work & prices', 'إعدادات الصالون': 'Salon settings', 'لينك الصالون': 'Salon link', 'المواعيد': 'Appointments', 'تقرير الأرباح': 'Earnings', 'اشتراكي': 'My plan', 'الاشتراك الشهري': 'Subscriptions', 'الخدمة': 'Service', 'الحلاق': 'Barber', 'عدد الأفراد': 'People', 'القصة من الكتالوج': 'Haircut', 'احجز الميعاد': 'Book time', 'إلغاء الحجز': 'Cancel booking', 'إلغاء': 'Cancel', 'حفظ': 'Save', 'إرسال': 'Send', 'نسخ': 'Copy', 'اتصال': 'Call', 'واتساب': 'WhatsApp' };
+const isEn = localStorage.getItem('halaqi_lang') === 'en';
+function translate(root) {
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n; (n = w.nextNode());) { const t = n.nodeValue.trim(); if (EN[t] && !['SCRIPT', 'STYLE'].includes(n.parentElement.tagName)) n.nodeValue = n.nodeValue.replace(t, EN[t]); }
+  root.querySelectorAll?.('[placeholder]').forEach(el => { if (EN[el.placeholder]) el.placeholder = EN[el.placeholder]; });
+}
+document.body.insertAdjacentHTML('beforeend', `<button class="btn px-3 text-xs" style="position:fixed; left:12px; bottom:calc(12px + env(safe-area-inset-bottom, 0px)); z-index:60" onclick="localStorage.setItem('halaqi_lang','${isEn ? 'ar' : 'en'}'); location.reload()">${isEn ? 'عربي' : 'English'}</button>`);
+if (isEn) { document.documentElement.dir = 'ltr'; translate(document.body); new MutationObserver(m => m.forEach(x => x.addedNodes.forEach(n => n.nodeType === 1 ? translate(n) : n.parentElement && translate(n.parentElement)))).observe(document.body, { childList: true, subtree: true }); }
+</script>
+<script>
+const salon12 = openSalonModal;
+openSalonModal = async id => {
+  await salon12(id);
+  const sel = document.getElementById('ppl');
+  if (!sel) return;
+  const { data } = await sb.from('salons').select('max_people').eq('id', id).single();
+  sel.innerHTML = Array.from({ length: data?.max_people || 20 }, (_, i) => `<option>${i + 1}</option>`).join('');
+};
+async function saveMaxPeople() {
+  const n = Math.round(+document.getElementById('maxPpl').value);
+  if (!(n >= 1 && n <= 100)) return showToast('اكتب رقم من 1 لـ 100');
+  await patch({ max_people: n }, 'تم حفظ العدد');
+}
+const open12 = openModal;
+openModal = async type => {
+  await open12(type);
+  if (type !== 'settings' || session.role !== 'barber') return;
+  const { data } = await sb.from('salons').select('max_people').eq('id', session.id).single();
+  document.getElementById('modalCard').insertAdjacentHTML('beforeend', `<label class="text-xs">أقصى عدد أشخاص في الحجز الواحد<input id="maxPpl" type="number" min="1" max="100" class="input" value="${Number(data?.max_people || 20)}"></label><button class="btn w-full py-2 text-xs" onclick="saveMaxPeople()">حفظ العدد</button>`);
 };
 </script>
 </body>
